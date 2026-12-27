@@ -22,6 +22,26 @@ for (let seed = 1; seed <= 40; seed++) for (const t of [0, 1]) {
   const a = run(false), b = run(true); assert(b[0] - a[0] > 2 && b[1] && !a[1], 'esprint: ' + a + ' / ' + b);
 }
 
+// Portero: con el botón sale fuera del área a por el balón y sin él se queda; con el balón en las manos lo llevas tú, y si no tocas nada saca solo.
+for (const f11 of [false, true]) {
+  const out = rush => {
+    const S = Sim.create({ seed: 3, f11 }); while (S.phase === 'kick') Sim.step(S, null, DT);
+    const gk = S.players.find(p => p.gk && !p.team); S.players.forEach(p => { if (p !== gk && p.i !== S.ctrl) p.out = 99; }); S.players[S.ctrl].x = S.HX - 2;
+    Object.assign(S.ball, { owner: null, x: -S.HX + 20, y: 3, vx: 0, vy: 0, passTo: -1 }); let k = 0, far = -99;
+    for (; k < 300 && S.ball.owner !== gk; k++) { Sim.step(S, { x: 0, y: 0, rush }, DT); far = Math.max(far, gk.x + S.HX); }
+    return { S, gk, far };
+  };
+  const a = out(false), b = out(true); assert(a.far < 10 && b.far > 17 && b.S.ball.owner === b.gk && b.S.ctrl === b.gk.i, 'el portero no sale bien: ' + a.far + ' / ' + b.far);
+  const x0 = b.gk.x; for (let k = 0; k < 40; k++) Sim.step(b.S, { x: 1, y: 0 }, DT); assert(b.S.ball.owner === b.gk && b.gk.x > x0 + 2, 'no puedes llevar al portero');
+  b.S.players.forEach(p => p.out = 0); for (let k = 0; k < 500 && b.S.ball.owner === b.gk; k++) Sim.step(b.S, { x: 0, y: 0 }, DT); Sim.step(b.S, null, DT); assert(b.S.ball.owner !== b.gk && !b.S.players[b.S.ctrl].gk, 'el portero no suelta el balón');
+}
+{ // fútbol 11: once por equipo, y si el balón sale por la banda saca el otro
+  const S = Sim.create({ seed: 1, f11: true }); assert.strictEqual(S.players.length, 22); while (S.phase === 'kick') Sim.step(S, null, DT);
+  Object.assign(S.ball, { owner: null, y: 31, vy: 15, vx: 0, passTo: -1 }); S.players.forEach(p => p.y = Math.min(p.y, 20)); let t; for (let k = 0; k < 90; k++) { Sim.step(S, null, DT); if (S.ev.some(e => e.type === 'throw')) t = S.ev.find(e => e.type === 'throw').team; if (t !== undefined && S.phase === 'play') break; }
+  assert(t === 1 && S.ball.owner && S.ball.owner.team === 1 && S.ball.owner.y > 31, 'saque de banda');
+  assert(!Sim.offer({}, Math.random, true).includes('pinball'));
+}
+
 // Bot que juega como una persona sencilla: corre a portería, pasa si le aprietan, chuta cerca.
 function bot(S, m) {
   const c = S.players[S.ctrl], b = S.ball, own = b.owner === c, opp = S.players.filter(p => p.team === 1 && p.out <= 0);
@@ -33,16 +53,17 @@ function bot(S, m) {
   }
   if (b.shot && b.shot.human) { x = 1; y = m.side; }
   else if (own) {
+    if (c.gk) return { x: 1, y: 0, shoot, pass: near < 5 || c.hold < 0 };
     x = 1; y = -c.y / 20;
-    const d = Math.hypot(30 - c.x, c.y);
+    const d = Math.hypot(S.HX - c.x, c.y);
     if (d < 13 || c.charge > 0) { shoot = c.charge < (m.ch || .45); y = m.side; if (c.charge === 0) m.side = S.rnd() < .5 ? -1 : 1; }
     else if (near < 2.2 && S.rnd() < .04) pass = true;
   } else { x = b.x - c.x; y = b.y - c.y; if (b.owner && b.owner.team === 1 && Math.hypot(x, y) < 1.9 && S.rnd() < .05) shoot = true; }
-  const l = Math.hypot(x, y) || 1; return { x: x / l, y: y / l, shoot, pass, sprint: !process.env.NOSPRINT && (own ? near < 4 && !c.charge : l > 3) };
+  const l = Math.hypot(x, y) || 1; return { x: x / l, y: y / l, shoot, pass, sprint: !process.env.NOSPRINT && (own ? near < 4 && !c.charge : l > 3), rush: !!process.env.RUSH && !own && b.x < -S.HX + 14 };
 }
 
 function play(cfg, useBot) {
-  const S = Sim.create(cfg), m = { side: 1, ch: cfg.ch }, n = { shot: 0, save: 0, steal: 0, post: 0, foul: 0, corner: 0, fk: 0, 'gol fk': 0, 'fk rival': 0, 'gol fk rival': 0, pen: 0, 'gol pen': 0, 'pen rival': 0, 'gol pen rival': 0, 'gol corner': 0, 'gol corner rival': 0 }; let t = 0, last = ['', -1, -99];
+  const S = Sim.create(cfg), m = { side: 1, ch: cfg.ch }, n = { shot: 0, save: 0, steal: 0, post: 0, foul: 0, corner: 0, fk: 0, 'gol fk': 0, 'fk rival': 0, 'gol fk rival': 0, pen: 0, 'gol pen': 0, 'pen rival': 0, 'gol pen rival': 0, 'gol corner': 0, 'gol corner rival': 0, throw: 0, half: 0 }; let t = 0, last = ['', -1, -99];
   while (S.phase !== 'end') {
     Sim.step(S, useBot ? bot(S, m) : null, DT); t += DT;
     for (const e of S.ev) {
@@ -52,8 +73,8 @@ function play(cfg, useBot) {
     }
     const b = S.ball;
     assert([b.x, b.y, b.z, ...S.players.flatMap(p => [p.x, p.y])].every(Number.isFinite), 'NaN');
-    assert(Math.abs(b.x) < 33 && Math.abs(b.y) < 18.1 && b.z < 40, `balón fuera: ${b.x},${b.y},${b.z}`);
-    assert(t < 400, 'partido infinito');
+    assert(Math.abs(b.x) < S.HX + 3 && Math.abs(b.y) < S.HZ + (S.f11 ? 2.1 : .1) && b.z < 40, `balón fuera: ${b.x},${b.y},${b.z}`);
+    assert(t < 700, 'partido infinito');
   }
   assert(S.score[0] !== S.score[1], 'no puede acabar en empate');
   // las estadísticas tienen que cuadrar con el marcador
@@ -67,60 +88,75 @@ function play(cfg, useBot) {
   assert(Sim.star(S)); n.propia = own; n.asist = m2[0].a + m2[1].a; n['a puerta'] = m2[0].tp + m2[1].tp; n.star = Sim.star(S).team === (S.score[0] > S.score[1] ? 0 : 1) ? 1 : 0;
   return { S, n, t };
 }
-function many(label, cfg, useBot, N = 36) {
-  let w = 0, a = 0, b = 0, t = 0; const n = {};
-  for (let i = 1; i <= N; i++) {
-    const r = play({ ...cfg, seed: i * 7919 }, useBot); w += r.S.score[0] > r.S.score[1]; a += r.S.score[0]; b += r.S.score[1]; t += r.t;
-    for (const k in r.n) n[k] = (n[k] || 0) + r.n[k];
+// Cada medición se parte en bloques de semillas [desde, hasta] que se reparten entre procesos; sum() los junta.
+const sum = rs => rs.reduce((o, r) => { for (const k in r) o[k] = Array.isArray(r[k]) ? r[k].map((v, i) => v + (o[k] ? o[k][i] : 0)) : typeof r[k] === 'object' ? sum([o[k] || {}, r[k]]) : (o[k] || 0) + r[k]; return o; }, {});
+function many(cfg, useBot, from, to) {
+  const o = { N: 0, w: 0, a: 0, b: 0, t: 0, n: {} };
+  for (let i = from; i <= to; i++) {
+    const r = play({ ...cfg, seed: i * 7919 }, useBot); o.N++; o.w += r.S.score[0] > r.S.score[1]; o.a += r.S.score[0]; o.b += r.S.score[1]; o.t += r.t;
+    for (const k in r.n) o.n[k] = (o.n[k] || 0) + r.n[k];
   }
-  const text = [label.padEnd(26), `gana ${(w / N * 100).toFixed(0)}%`.padEnd(11), `${(a / N).toFixed(1)}-${(b / N).toFixed(1)}`.padEnd(9), `${(t / N).toFixed(0)}s`, Object.entries(n).map(([k, v]) => `${k} ${(v / N).toFixed(/gol|pen|fk|propia|star/.test(k) ? 2 : 1)}`).join('  ')].join(' ');
-  return { text, win: w / N };
+  return o;
 }
+const manyText = (label, { N, w, a, b, t, n }) => [label.padEnd(26), `gana ${(w / N * 100).toFixed(0)}%`.padEnd(11), `${(a / N).toFixed(1)}-${(b / N).toFixed(1)}`.padEnd(9), `${(t / N).toFixed(0)}s`, Object.entries(n).map(([k, v]) => `${k} ${(v / N).toFixed(/gol|pen|fk|propia|star/.test(k) ? 2 : 1)}`).join('  ')].join(' ');
 
 // Festivales completos: un truco al azar antes de cada partido, hasta perder.
-function cups(ch, N = 30) {
+function cups(ch, f11, from, to) {
   const at = Array(9).fill(0);
-  for (let n = 1; n <= N; n++) {
+  for (let n = from; n <= to; n++) {
     const have = {}; let i = 0, k = n * 101; const rnd = () => (k = k * 16807 % 2147483647) / 2147483647;
     for (; i < 8; i++) {
-      const id = Sim.offer(have, rnd)[0]; have[id] = (have[id] || 0) + 1; const [skill, pk] = Sim.CUP[i];
-      const go = s => { const r = play({ skill, perks: [have, pk], seed: s, ch }, true).S.score; return r[0] > r[1]; };
+      const id = Sim.offer(have, rnd, f11)[0]; have[id] = (have[id] || 0) + 1; const [skill, pk] = Sim.CUP[i];
+      const go = s => { const r = play({ f11, skill, perks: [have, pk], seed: s, ch }, true).S.score; return r[0] > r[1]; };
       if (!go(n * 31 + i)) { if (!have.revancha) break; delete have.revancha; if (!go(n * 57 + i)) break; }
     }
     at[i]++;
   }
-  return { text: `festival, tiro al ${ch * 100}%: gana ${(at[8] / N * 100).toFixed(0)}%, cae en el partido 1-8: ${at.slice(0, 8).join(' ')}`, win: at[8] / N };
+  return { at };
 }
+const cupText = (label, { at }) => `${label}: gana ${at[8]} de ${at.reduce((a, b) => a + b)}, cae en el partido 1-8: ${at.slice(0, 8).join(' ')}`;
 
 // Tanda de penaltis: porcentaje que entra, a favor.
-function pens(perks, skill, N = 150) {
+function pens(perks, skill, from, to) {
   let g = 0;
-  for (let i = 1; i <= N; i++) {
+  for (let i = from; i <= to; i++) {
     const S = Sim.create({ skill, perks: [perks, {}], seed: i * 37 }), m = { side: 1 }; let t = 0;
     Object.assign(S, { phase: 'out', phaseT: .01, set: { type: 'pen', team: 0, x: 21, y: 0, t: 0, armed: false, wall: [] } }); S.ball.owner = null;
     while (t < 3 && S.phase !== 'goal') { Sim.step(S, bot(S, m), DT); t += DT; if (S.ball.last && S.ball.last.team === 1) break; }
     g += S.score[0] > 0;
   }
-  return { text: `penaltis ${JSON.stringify(perks)} rival ${skill}: entran ${(g / N * 100).toFixed(0)}%`, win: g / N };
+  return { g, N: to - from + 1 };
 }
 
-// Cada línea es independiente: se reparten entre procesos. `node test.js bot` ejecuta solo las que contienen "bot".
+// Cada línea: [nombre, partidos, bloque, función, texto]. `node test.js bot` ejecuta solo las que contienen "bot".
+const M = (label, cfg, useBot = true, N = 36) => [label, N, cfg.f11 ? 1 : 4, (a, b) => many(cfg, useBot, a, b), manyText];
+const F = (ch, f11, N) => [`festival${f11 ? ' once' : ''}, tiro al ${ch * 100}%`, N, 1, (a, b) => cups(ch, f11, a, b), cupText];
 const jobs = [
-  ['IA .5 contra IA .5', { human: false, mate: .5, skill: .5 }, false],
-  ...[.1, .4, .7, 1].map(k => ['bot, rival ' + k, { skill: k }, true]),
-  ...[.6, .8, .97].flatMap(ch => [.1, .5, .9].map(k => [`tiro al ${ch * 100}%, rival ${k}`, { skill: k, ch }, true])),
-  ['rival .55, sin trucos', { skill: .55 }, true],
-  ...Object.keys(Sim.PERKS).map(id => ['  + ' + id, { skill: .55, perks: [{ [id]: 1 }, {}] }, true]),
-  ...[.5, .7, .97].map(ch => ['festival', ch]),
-  ...[{}, { rosca: 1 }, { rosca: 2 }].flatMap(k => [.2, .9].map(s => ['penaltis', k, s])),
-  ['rival .9 con trucos', { skill: .9, perks: [{}, { fuego: 1, turbo: 1, rosca: 1, kamikaze: 1, fichaje: 2, hielo: 1, arbitro: 1 }] }, true],
+  M('IA .5 contra IA .5', { human: false, mate: .5, skill: .5 }, false),
+  ...[.1, .4, .7, 1].map(k => M('bot, rival ' + k, { skill: k })),
+  ...[.6, .8, .97].flatMap(ch => [.1, .5, .9].map(k => M(`tiro al ${ch * 100}%, rival ${k}`, { skill: k, ch }))),
+  M('rival .55, sin trucos', { skill: .55 }),
+  ...Object.keys(Sim.PERKS).map(id => M('  + ' + id, { skill: .55, perks: [{ [id]: 1 }, {}] })),
+  ...[.5, .7, .97].map(ch => F(ch, false, 30)),
+  ...[{}, { rosca: 1 }, { rosca: 2 }].flatMap(k => [.2, .9].map(s => [`penaltis ${JSON.stringify(k)} rival ${s}`, 150, 50, (a, b) => pens(k, s, a, b), (l, { g, N }) => `${l}: entran ${(g / N * 100).toFixed(0)}%`])),
+  M('rival .9 con trucos', { skill: .9, perks: [{}, { fuego: 1, turbo: 1, rosca: 1, kamikaze: 1, fichaje: 2, hielo: 1, arbitro: 1 }] }),
+  ...[.1, .5, .9].map(k => M('once, rival ' + k, { f11: true, skill: k }, true, 24)),
+  M('once con trucos', { f11: true, skill: .9, perks: [{ kamikaze: 1, fichaje: 2, porton: 1 }, { fuego: 1, kamikaze: 1, fichaje: 2, arbitro: 1 }] }, true, 8),
+  F(.7, true, 8),
 ];
-const only = process.argv[2], run = jobs.map((_, i) => i).filter(i => !only || jobs[i][0].includes(only));
-const { Worker, isMainThread, workerData, parentPort } = require('worker_threads');
-if (!isMainThread) { for (const i of workerData) parentPort.postMessage([i, jobs[i][0] === 'penaltis' ? pens(jobs[i][1], jobs[i][2]) : jobs[i][0] === 'festival' ? cups(jobs[i][1]) : many(...jobs[i])]); }
+const only = process.argv[2], units = jobs.flatMap(([label, N, size], j) => only && !label.includes(only) ? [] : Array.from({ length: Math.ceil(N / size) }, (_, i) => [j, i * size + 1, Math.min(N, (i + 1) * size)]));
+const { Worker, isMainThread, parentPort } = require('worker_threads');
+if (!isMainThread) parentPort.on('message', u => u ? parentPort.postMessage([u[0], jobs[u[0]][3](u[1], u[2])]) : process.exit());
 else {
-  const W = Math.max(1, Math.min(8, require('os').cpus().length - 2)), res = []; let left = W;
-  for (let w = 0; w < W; w++) new Worker(__filename, { workerData: run.filter((_, i) => i % W === w) })
-    .on('message', ([i, r]) => res[i] = r).on('error', e => { throw e; })
-    .on('exit', () => { if (!--left) { for (const r of res) if (r) console.log(r.text); if (!only) assert(res[1].win > res[4].win, 'la dificultad no sube'); console.log('ok'); } });
+  const W = Math.max(1, Math.min(8, require('os').cpus().length - 2)), res = {}; let left = W;
+  units.sort((a, b) => jobs[b[0]][0].startsWith('festival') - jobs[a[0]][0].startsWith('festival')); // lo más lento, primero
+  for (let w = 0; w < W; w++) {
+    const k = new Worker(__filename, { argv: process.argv.slice(2) }), next = () => k.postMessage(units.shift());
+    k.on('message', ([j, r]) => { (res[j] = res[j] || []).push(r); next(); }).on('error', e => { throw e; }).on('exit', () => {
+      if (--left) return;
+      const tot = jobs.map((_, j) => res[j] && sum(res[j])); jobs.forEach((j, i) => tot[i] && console.log(j[4](j[0], tot[i])));
+      if (!only) assert(tot[1].w > tot[4].w, 'la dificultad no sube'); console.log('ok');
+    });
+    next();
+  }
 }
